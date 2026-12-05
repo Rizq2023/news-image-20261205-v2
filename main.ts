@@ -1,54 +1,73 @@
-// Entry program for the make.fun news-image-20261205 bounty (resubmit v2).
-// This is the resubmit from a fresh beacon-root repository: the image is the
-// same deterministic build, only the repository history is new, so the entry
-// can pass the freshness check the old repository could not.
-// The newspaper image is drawn at build time by build_image.py and shipped in
-// this repository as entry.png. This program's only job is to place a
-// byte-identical copy of that image at /output/entry.png. It never touches
-// the network and never writes anything else, so repeated runs always
-// produce exactly the same bytes.
+// news-image-20261205 — entry program (resubmit).
 //
-// The program is deliberately small and dependency-free (Node standard
-// library only). It verifies its own work in three ways before it reports
-// success: the shipped file exists, it starts with the PNG magic bytes, and
-// the copy it wrote is byte-identical to the shipped file.
+// The newspaper artwork (entry.png, 1024x1024) is produced at build time by
+// a deterministic script and shipped inside this repository. This program
+// does exactly one thing: it places a byte-for-byte identical copy of that
+// artwork at /output/entry.png, the location the harness grades.
+//
+// The program is intentionally tiny and uses only the Node standard library.
+// It never reaches the network, it never writes any other file, and it
+// refuses to claim success unless it has proven the copy is correct. That
+// proof has three parts, checked in order:
+//   1. the shipped artwork exists next to this file;
+//   2. the shipped artwork begins with the eight PNG magic bytes;
+//   3. the file written to /output is the same length and byte-identical.
+// Any failure stops the run immediately with a clear error message instead
+// of a bare filesystem error, so a bad run is obvious rather than silent.
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// The first eight bytes of every PNG file. If the shipped file does not
+// start with these, it is not a PNG and we must not ship it.
+const PNG_SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
 
-// Resolve the shipped image (next to this file) and the output location.
-const repoDir = dirname(fileURLToPath(import.meta.url));
-const shippedImage = join(repoDir, "entry.png");
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const outputImage = join(outputDir, "entry.png");
+// Where the artwork lives in this repository, and where the harness
+// expects the finished entry. MAKEFUN_OUTPUT_DIR lets a local run point
+// the output somewhere harmless (for example ./out) instead of /output.
+const repoRoot = dirname(fileURLToPath(import.meta.url));
+const sourcePath = join(repoRoot, "entry.png");
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const destPath = join(outDir, "entry.png");
 
-function fail(message: string): never {
-  throw new Error(`entry program: ${message}`);
+// Stop the run with a clear, prefixed error. Every failure in this
+// program goes through here so the cause is never a bare ENOENT.
+function die(reason: string): never {
+  throw new Error(`entry program: ${reason}`);
 }
 
-// The shipped image must exist; fail fast with a clear message instead of a
-// bare ENOENT from the copy call.
-if (!existsSync(shippedImage)) {
-  fail(`shipped image not found: ${shippedImage}`);
+// Step 1: the shipped artwork has to be there. Fail fast with a readable
+// message rather than letting the copy call throw a bare ENOENT.
+if (!existsSync(sourcePath)) {
+  die(`shipped artwork not found: ${sourcePath}`);
 }
 
-mkdirSync(outputDir, { recursive: true });
-copyFileSync(shippedImage, outputImage);
+// Step 2: make sure the output directory exists, then copy the artwork.
+mkdirSync(outDir, { recursive: true });
+copyFileSync(sourcePath, destPath);
 
-// Read both files back and check the copy is a whole, identical PNG.
-const shippedBytes = readFileSync(shippedImage);
-if (!shippedBytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-  fail("shipped image is not a PNG file (bad magic bytes)");
+// Step 3: read both files back and prove the copy is a whole, identical
+// PNG. First the magic bytes, then the length, then a full byte compare.
+// Reading the copy back (instead of trusting the copy call) also catches
+// a partial or truncated write, which a length check alone would miss
+// if the truncation happened to keep the same byte count.
+const sourceBytes = readFileSync(sourcePath);
+if (!sourceBytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
+  die("shipped artwork is not a PNG file (bad magic bytes)");
 }
-const copiedBytes = readFileSync(outputImage);
-if (copiedBytes.length !== shippedBytes.length) {
-  fail(`copy is ${copiedBytes.length} bytes, expected ${shippedBytes.length}`);
+const destBytes = readFileSync(destPath);
+if (destBytes.length !== sourceBytes.length) {
+  die(`copied file is ${destBytes.length} bytes, expected ${sourceBytes.length}`);
 }
-if (!shippedBytes.equals(copiedBytes)) {
-  fail("copy differs from the shipped image");
+if (!sourceBytes.equals(destBytes)) {
+  die("copied file differs from the shipped artwork");
 }
-// Both checks passed: the copy is a whole PNG and byte-identical to the
-// shipped image. Report the size so a run's output can be eyeballed.
-console.log(`wrote ${outputImage} (${copiedBytes.length} bytes, source ${shippedBytes.length} bytes)`);
+
+// All three checks passed. Report the sizes so the run's output can be
+// eyeballed at a glance; identical numbers on every run mean the entry
+// is deterministic.
+console.log(
+  `wrote ${destPath} (${destBytes.length} bytes, source ${sourceBytes.length} bytes)`,
+);
